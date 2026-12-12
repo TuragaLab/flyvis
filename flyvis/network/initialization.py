@@ -329,6 +329,45 @@ class Parameter:
         return [keys[mask.cpu()] for mask in self.symmetry_masks]
 
 
+def _group_parameters(data, groupby, value=None, reduction="first"):
+    """Aggregate parameters and number rows in the same first-seen group order."""
+    columns = {}
+    packed = {}
+    for key in groupby:
+        raw = data[key][:]
+        if not isinstance(raw, np.ndarray):
+            # Let pandas preserve distinct Python labels such as 1 and "1".
+            columns[key] = raw
+            continue
+        if np.ma.is_masked(raw):
+            raise KeyError("Missing parameter group for a node or edge.")
+        if (
+            type(raw) is np.ndarray
+            and raw.dtype.kind == "S"
+            and raw.itemsize in (1, 2, 4, 8)
+        ):
+            # Use one native unsigned integer per label. Only equality matters
+            # because groups are unsorted. Decode just the reduced keys below.
+            packed[key] = raw.dtype
+            columns[key] = raw.view(f"u{raw.itemsize}")
+        else:
+            columns[key] = byte_to_str(raw)
+    if value is not None and value not in columns:
+        columns[value] = byte_to_str(data[value][:])
+
+    groups = pd.DataFrame(columns).groupby(groupby, as_index=False, sort=False)
+    grouped = groups.agg(reduction)
+    indices = groups.ngroup().to_numpy(copy=True)
+    if indices.dtype.kind != "i":
+        # pandas drops missing keys and assigns NaN to their row indices.
+        raise KeyError("Missing parameter group for a node or edge.")
+
+    for key, dtype in packed.items():
+        codes = grouped[key].to_numpy(dtype=columns[key].dtype)
+        grouped[key] = byte_to_str(codes.view(dtype))
+    return grouped, torch.as_tensor(indices, dtype=torch.long)
+
+
 # --- node / Cell type parameter ------------------------------------------------
 
 
@@ -337,14 +376,9 @@ class RestingPotential(Parameter):
 
     @deepcopy_config
     def __init__(self, param_config: Namespace, connectome: ConnectomeFromAvgFilters):
-        nodes_dir = connectome.nodes
-
-        nodes = pd.DataFrame({
-            k: byte_to_str(nodes_dir[k][:]) for k in param_config.groupby
-        })
-        grouped_nodes = nodes.groupby(
-            param_config.groupby, as_index=False, sort=False
-        ).first()
+        grouped_nodes, self.indices = _group_parameters(
+            connectome.nodes, param_config.groupby
+        )
 
         param_config["type"] = grouped_nodes["type"].values
         param_config["mean"] = np.repeat(param_config["mean"], len(grouped_nodes))
@@ -353,7 +387,6 @@ class RestingPotential(Parameter):
         self.parameter = forward_subclass(
             InitialDistribution, param_config, subclass_key="initial_dist"
         )
-        self.indices = get_scatter_indices(nodes, grouped_nodes, param_config.groupby)
         self.keys = param_config["type"].tolist()
         self.symmetry_masks = symmetry_masks(param_config.get("symmetric", []), self.keys)
 
@@ -363,19 +396,13 @@ class TimeConstant(Parameter):
 
     @deepcopy_config
     def __init__(self, param_config: Namespace, connectome: ConnectomeFromAvgFilters):
-        nodes_dir = connectome.nodes
-
-        nodes = pd.DataFrame({
-            k: byte_to_str(nodes_dir[k][:]) for k in param_config.groupby
-        })
-        grouped_nodes = nodes.groupby(
-            param_config.groupby, as_index=False, sort=False
-        ).first()
+        grouped_nodes, self.indices = _group_parameters(
+            connectome.nodes, param_config.groupby
+        )
 
         param_config["type"] = grouped_nodes["type"].values
         param_config["value"] = np.repeat(param_config["value"], len(grouped_nodes))
 
-        self.indices = get_scatter_indices(nodes, grouped_nodes, param_config.groupby)
         self.parameter = forward_subclass(
             InitialDistribution, param_config, subclass_key="initial_dist"
         )
@@ -393,20 +420,14 @@ class SynapseSign(Parameter):
     def __init__(
         self, param_config: Namespace, connectome: ConnectomeFromAvgFilters
     ) -> None:
-        edges_dir = connectome.edges
-
-        edges = pd.DataFrame({
-            k: byte_to_str(edges_dir[k][:]) for k in [*param_config.groupby, "sign"]
-        })
-        grouped_edges = edges.groupby(
-            param_config.groupby, as_index=False, sort=False
-        ).first()
+        grouped_edges, self.indices = _group_parameters(
+            connectome.edges, param_config.groupby, "sign"
+        )
 
         param_config.source_type = grouped_edges.source_type.values
         param_config.target_type = grouped_edges.target_type.values
         param_config.value = grouped_edges.sign.values
 
-        self.indices = get_scatter_indices(edges, grouped_edges, param_config.groupby)
         self.parameter = forward_subclass(
             InitialDistribution, param_config, subclass_key="initial_dist"
         )
@@ -433,14 +454,9 @@ class SynapseCount(Parameter):
                 "a custom Parameter subclass."
             )
 
-        edges_dir = connectome.edges
-
-        edges = pd.DataFrame({
-            k: byte_to_str(edges_dir[k][:]) for k in [*param_config.groupby, "n_syn"]
-        })
-        grouped_edges = edges.groupby(
-            param_config.groupby, as_index=False, sort=False
-        ).mean()
+        grouped_edges, self.indices = _group_parameters(
+            connectome.edges, param_config.groupby, "n_syn", "mean"
+        )
 
         param_config.source_type = grouped_edges.source_type.values
         param_config.target_type = grouped_edges.target_type.values
@@ -450,7 +466,6 @@ class SynapseCount(Parameter):
         param_config.mode = "mean"
         param_config.mean = np.log(grouped_edges.n_syn.values)
 
-        self.indices = get_scatter_indices(edges, grouped_edges, param_config.groupby)
         self.parameter = forward_subclass(
             InitialDistribution, param_config, subclass_key="initial_dist"
         )
@@ -488,14 +503,9 @@ class SynapseCountScaling(Parameter):
     def __init__(
         self, param_config: Namespace, connectome: ConnectomeFromAvgFilters
     ) -> None:
-        edges_dir = connectome.edges
-
-        edges = pd.DataFrame({
-            k: byte_to_str(edges_dir[k][:]) for k in [*param_config.groupby, "n_syn"]
-        })
-        grouped_edges = edges.groupby(
-            param_config.groupby, as_index=False, sort=False
-        ).mean()
+        grouped_edges, self.indices = _group_parameters(
+            connectome.edges, param_config.groupby, "n_syn", "mean"
+        )
 
         # to initialize synapse strengths with scale/<N>_rf
         syn_strength = param_config.get("scale", 0.01) / grouped_edges.n_syn.values
@@ -504,7 +514,6 @@ class SynapseCountScaling(Parameter):
         param_config.source_type = grouped_edges.source_type.values
         param_config.value = syn_strength
 
-        self.indices = get_scatter_indices(edges, grouped_edges, param_config.groupby)
         self.parameter = forward_subclass(
             InitialDistribution, param_config, subclass_key="initial_dist"
         )
