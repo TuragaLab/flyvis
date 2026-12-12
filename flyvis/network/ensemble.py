@@ -498,30 +498,31 @@ class Ensemble(dict):
             np.ndarray: Validation losses for each network.
         """
         subdir, file = self.validation_file(subdir, file)
-        if not all(file in nv.dir[subdir] for nv in self.values()):
-            # The released pretrained models ship "loss.h5" but not "epe.h5",
-            # which is the default name here. Fall back to a file that exists
-            # for every model instead of raising, consistent with the fallback
-            # in flyvis.utils.chkpt_utils.
-            candidates = (c for c in ("loss", "epe") if c != file)
-            fallback = next(
-                (
-                    c
-                    for c in candidates
-                    if all(c in nv.dir[subdir] for nv in self.values())
-                ),
-                None,
-            )
-            if fallback is None:
-                raise FileNotFoundError(
-                    f"Neither '{file}' nor a known alternative was found for all "
-                    f"models in '{subdir}'."
+        # The released pretrained models ship "loss.h5" but not "epe.h5",
+        # which is the default name here. Fall back only between those two
+        # known names, so a custom file name never silently changes the metric.
+        alternatives = {"epe": "loss", "loss": "epe"}
+        if file in alternatives and not all(
+            file in nv.dir[subdir] for nv in self.values()
+        ):
+            fallback = alternatives[file]
+            if all(fallback in nv.dir[subdir] for nv in self.values()):
+                logging.warning(
+                    f"'{file}' not found for all models in '{subdir}'. "
+                    f"Falling back to '{fallback}'."
                 )
-            logging.warning(
-                f"'{file}' not found for all models in '{subdir}'. "
-                f"Falling back to '{fallback}'."
-            )
-            file = fallback
+                file = fallback
+            else:
+                missing = [
+                    nv.name
+                    for nv in self.values()
+                    if file not in nv.dir[subdir] and fallback not in nv.dir[subdir]
+                ]
+                raise FileNotFoundError(
+                    f"Neither '{file}' nor '{fallback}' found in '{subdir}' "
+                    f"for {len(missing)} model(s), first: "
+                    f"{missing[0] if missing else 'n/a'}."
+                )
         losses = np.array([nv.dir[subdir][file][()] for nv in self.values()])
         return losses
 
