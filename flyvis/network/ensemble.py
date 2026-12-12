@@ -498,6 +498,30 @@ class Ensemble(dict):
             np.ndarray: Validation losses for each network.
         """
         subdir, file = self.validation_file(subdir, file)
+        if not all(file in nv.dir[subdir] for nv in self.values()):
+            # The released pretrained models ship "loss.h5" but not "epe.h5",
+            # which is the default name here. Fall back to a file that exists
+            # for every model instead of raising, consistent with the fallback
+            # in flyvis.utils.chkpt_utils.
+            candidates = (c for c in ("loss", "epe") if c != file)
+            fallback = next(
+                (
+                    c
+                    for c in candidates
+                    if all(c in nv.dir[subdir] for nv in self.values())
+                ),
+                None,
+            )
+            if fallback is None:
+                raise FileNotFoundError(
+                    f"Neither '{file}' nor a known alternative was found for all "
+                    f"models in '{subdir}'."
+                )
+            logging.warning(
+                f"'{file}' not found for all models in '{subdir}'. "
+                f"Falling back to '{fallback}'."
+            )
+            file = fallback
         losses = np.array([nv.dir[subdir][file][()] for nv in self.values()])
         return losses
 
