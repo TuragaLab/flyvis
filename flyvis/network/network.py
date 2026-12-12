@@ -5,8 +5,10 @@ Deep mechanistic network module.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import warnings
+from collections import deque
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, Literal, Optional, Union
 
@@ -507,8 +509,14 @@ class Network(nn.Module):
                     param.data[symmetry] = param.data[symmetry].mean()
 
     def forward(
-        self, x: Tensor, dt: float, state: AutoDeref = None, as_states: bool = False
-    ) -> Union[torch.Tensor, AutoDeref]:
+        self,
+        x: Tensor,
+        dt: float,
+        state: AutoDeref = None,
+        as_states: bool = False,
+        *,
+        return_last: bool = False,
+    ) -> Union[torch.Tensor, AutoDeref, list[AutoDeref]]:
         """Forward pass of the network.
 
         Args:
@@ -517,11 +525,17 @@ class Network(nn.Module):
             state: Initial state of the network. If not given, computed from
                 NetworksDynamics.write_initial_state. initial_state and fade_in_state
                 are convenience functions to compute initial steady states.
-            as_states: If True, returns the states as List[AutoDeref], else concatenates
-                the activity of the nodes and returns a tensor.
+            as_states: Return full states instead of node activity.
+            return_last: Keep only the final output. Gradients still propagate
+                through all integration steps.
 
         Returns:
-            Network activity or states.
+            A list of states or activity of shape (batch_size, n_frames, n_cells).
+            With return_last=True, a single state or activity of shape
+            (batch_size, n_cells).
+
+        Raises:
+            IndexError: If return_last=True and the stimulus has no frames.
         """
         # To keep the parameters within their valid domain, they get clamped.
         self.clamp()
@@ -541,9 +555,24 @@ class Network(nn.Module):
                 else:
                     yield state
 
+        if return_last:
+            return deque(handle(state), maxlen=1)[0]
         if as_states is True:
             return list(handle(state))
         return torch.stack(list(handle(state)), dim=1)
+
+    def _stimulus_states(
+        self, dt: float, state: Optional[AutoDeref], return_last: bool
+    ) -> Union[AutoDeref, list[AutoDeref]]:
+        """Respect forward overrides that predate the return_last keyword."""
+        try:
+            inspect.signature(self.forward).bind_partial(return_last=return_last)
+        except (TypeError, ValueError):
+            states = self(self.stimulus(), dt, as_states=True, state=state)
+            return states[-1] if return_last else states
+        return self(
+            self.stimulus(), dt, as_states=True, state=state, return_last=return_last
+        )
 
     def steady_state(
         self,
@@ -554,7 +583,7 @@ class Network(nn.Module):
         state: Optional[AutoDeref] = None,
         grad: bool = False,
         return_last: bool = True,
-    ) -> AutoDeref:
+    ) -> Union[AutoDeref, list[AutoDeref], None]:
         """Compute state after grey-scale stimulus.
 
         Args:
@@ -569,7 +598,8 @@ class Network(nn.Module):
             return_last: If True, return only the last state.
 
         Returns:
-            Steady state of the network after a grey-scale stimulus.
+            Final state or all states after the grey-scale stimulus. If the stimulus
+            is skipped, return the supplied initial state.
         """
         if t_pre is None or t_pre <= 0.0:
             return state
@@ -581,9 +611,7 @@ class Network(nn.Module):
         self.stimulus.add_pre_stim(value)
 
         with self.enable_grad(grad):
-            if return_last:
-                return self(self.stimulus(), dt, as_states=True, state=state)[-1]
-            return self(self.stimulus(), dt, as_states=True, state=state)
+            return self._stimulus_states(dt, state, return_last)
 
     def fade_in_state(
         self,
@@ -623,7 +651,7 @@ class Network(nn.Module):
         )
         self.stimulus.add_input(initial_frames[:, :, None])
         with self.enable_grad(grad):
-            return self(self.stimulus(), dt, as_states=True, state=state)[-1]
+            return self._stimulus_states(dt, state, return_last=True)
 
     def simulate(
         self,
