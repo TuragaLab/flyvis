@@ -1,9 +1,15 @@
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from datamate import Namespace
 
-from flyvis.network.initialization import InitialDistribution, Parameter
+from flyvis.network.initialization import (
+    InitialDistribution,
+    Parameter,
+    _group_parameters,
+    get_scatter_indices,
+)
 from flyvis.utils.class_utils import forward_subclass
 
 # -- Fixtures ------------------------------------------------------------------
@@ -141,3 +147,69 @@ def test_parameter(param_config, connectome):
     assert hasattr(param, "keys") and isinstance(param.keys, list)
     assert param.parameter.raw_values.requires_grad == param_config.requires_grad
     assert param[param.keys[0]]
+
+
+@pytest.mark.parametrize("dtype", ["S1", "S2", "S4", "S8", "S12", "U4", ">U4"])
+def test_group_node_parameters(dtype):
+    labels = np.array(["Z", "A", "Z", "B", "A"], dtype=dtype)
+    grouped, indices = _group_parameters({"type": labels}, ["type"])
+    assert grouped["type"].tolist() == ["Z", "A", "B"]
+    torch.testing.assert_close(indices, torch.tensor([0, 1, 0, 2, 1]))
+
+
+@pytest.mark.parametrize("dtype", ["S4", "S8", "S12", "U12"])
+@pytest.mark.parametrize("reduction", ["first", "mean"])
+def test_group_edge_parameters(dtype, reduction):
+    # Differ only in the last byte, including beyond byte eight for wide labels.
+    prefix = "X" * (int(dtype[1:]) - 1)
+    a, b = prefix + "a", prefix + "b"
+    data = {
+        "source_type": np.array([b, a, b, b, a, b], dtype=dtype),
+        "target_type": np.array(["T", "T", "T", "T", "T", "U"], dtype="S2"),
+        "du": np.array([1, 1, 1, -1, 1, 1], dtype=np.int32),
+        "value": np.array([2, 4, 8, 9, 6, 7], dtype=np.float32),
+    }
+    keys = ["source_type", "target_type", "du"]
+    grouped, indices = _group_parameters(data, keys, "value", reduction)
+    frame = pd.DataFrame({
+        key: values.astype(str) if values.dtype.kind == "S" else values
+        for key, values in data.items()
+    })
+    groups = frame.groupby(keys, as_index=False, sort=False)
+    expected = groups.first() if reduction == "first" else groups.mean()
+    pd.testing.assert_frame_equal(grouped, expected)
+    torch.testing.assert_close(indices, torch.tensor([0, 1, 0, 2, 1, 3]))
+    torch.testing.assert_close(indices, get_scatter_indices(frame, expected, keys))
+
+
+@pytest.mark.parametrize("missing", [None, np.nan])
+def test_group_parameters_missing_key(missing):
+    data = {"type": np.array(["Z", missing, "A"], dtype=object)}
+    with pytest.raises(KeyError):
+        _group_parameters(data, ["type"])
+    with pytest.raises(KeyError):
+        _group_parameters(data, ["unknown"])
+
+
+def test_group_parameters_masked_key():
+    labels = np.ma.array([b"A", b"B", b"A"], mask=[False, True, False])
+    with pytest.raises(KeyError):
+        _group_parameters({"type": labels}, ["type"])
+
+
+def test_group_parameters_mixed_python_labels():
+    grouped, indices = _group_parameters({"type": [1, "1", 1]}, ["type"])
+    assert grouped["type"].tolist() == [1, "1"]
+    torch.testing.assert_close(indices, torch.tensor([0, 1, 0]))
+
+
+def test_get_scatter_indices_uses_supplied_group_order():
+    frame = pd.DataFrame({"type": ["Z", "A", "Z"], "du": [0, -1, 0]})
+    grouped = frame.iloc[[1, 0]]
+    keys = ["type", "du"]
+    indices = get_scatter_indices(
+        dataframe=frame, grouped_dataframe=grouped, groupby=keys
+    )
+    torch.testing.assert_close(indices, torch.tensor([1, 0, 1]))
+    with pytest.raises(KeyError):
+        get_scatter_indices(frame, grouped.iloc[:1], keys)
