@@ -227,3 +227,16 @@ def test_responses():
     ensemble_responses = np.array(ensemble_responses)
     assert ensemble_responses.shape == test_responses.shape
     assert np.allclose(ensemble_responses, test_responses, atol=1e-4)
+
+
+def test_validation_losses_falls_back_when_default_file_is_missing(ensemble):
+    """`epe` is the default validation file, but the release ships only `loss`.
+
+    `flyvis download-pretrained` provides `validation/loss.h5` and no
+    `validation/epe.h5`, so `validation_losses`, `argsort`, `sort` and `zorder`
+    used to raise `FileNotFoundError` on the released models.
+    """
+    losses = ensemble.validation_losses("validation", "epe")
+
+    assert losses.shape == (len(ensemble),)
+    assert np.isfinite(losses).all()
