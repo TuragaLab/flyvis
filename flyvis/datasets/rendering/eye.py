@@ -7,7 +7,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn.functional as F
-import torchvision.transforms.functional as ttf
 from torch import nn
 
 import flyvis
@@ -22,6 +21,15 @@ from .utils import (
 )
 
 __all__ = ["BoxEye", "HexEye"]
+
+
+def __getattr__(name):
+    if name == "ttf":
+        import torchvision.transforms.functional as ttf
+
+        return ttf
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # ----- BoxEye -----------------------------------------------------------------
 
@@ -124,6 +132,8 @@ class BoxEye:
 
         if (self.min_frame_size > torch.tensor([height, width])).any():
             # to rescale to the minimum frame size
+            import torchvision.transforms.functional as ttf
+
             sequence = ttf.resize(sequence, self.min_frame_size.tolist())
             height, width = sequence.shape[2:]
 
@@ -164,6 +174,8 @@ class BoxEye:
         """
         h, w = sequence.shape[2:]
         if (self.min_frame_size > torch.tensor([h, w])).any():
+            import torchvision.transforms.functional as ttf
+
             sequence = ttf.resize(sequence, self.min_frame_size.tolist())
             h, w = sequence.shape[2:]
         c = self.receptor_centers + torch.tensor([h // 2, w // 2])
@@ -329,6 +341,8 @@ class HexEye:
             h, w = stim.shape[1:]
             # resize to monitor size if necessary
             if h < self.monitor_height_px or w < self.monitor_width_px:
+                import torchvision.transforms.functional as ttf
+
                 stim = ttf.resize(stim, [self.monitor_height_px, self.monitor_width_px])
             stim = stim.reshape(shape[0], -1)
 
