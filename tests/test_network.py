@@ -170,6 +170,86 @@ def test_forward(network):
     assert activity.grad_fn.name() == "StackBackward0"
 
 
+@pytest.fixture(scope="module")
+def small_network():
+    return Network(
+        connectome=Namespace(
+            type="ConnectomeFromAvgFilters",
+            file=flyvis.connectome_file.name,
+            extent=1,
+            n_syn_fill=1,
+        )
+    )
+
+
+@pytest.mark.parametrize("as_states", [True, False])
+def test_forward_return_last(small_network, as_states):
+    network = small_network
+    x = torch.rand(2, 4, network.n_nodes, requires_grad=True)
+    dt = 0.02
+    history = network(x, dt, as_states=as_states, return_last=False)
+    last = network(x, dt, as_states=as_states, return_last=True)
+    if as_states:
+        assert isinstance(last, AutoDeref)
+        for key in ("nodes", "sources", "targets"):
+            torch.testing.assert_close(last[key].activity, history[-1][key].activity)
+        actual, expected = last.nodes.activity, history[-1].nodes.activity
+    else:
+        actual, expected = last, history[:, -1]
+    torch.testing.assert_close(actual, expected)
+
+    inputs = (x, network.nodes_bias, network.edges_syn_strength)
+    actual_grads = torch.autograd.grad(actual.sum(), inputs)
+    expected_grads = torch.autograd.grad(expected.sum(), inputs)
+    for grad, reference in zip(actual_grads, expected_grads):
+        torch.testing.assert_close(grad, reference)
+
+    with pytest.raises(IndexError):
+        network(x[:, :0], dt, as_states=as_states, return_last=True)
+
+
+def test_steady_state_return_last(small_network):
+    network = small_network
+    history = network.steady_state(0.08, 0.02, 2, grad=True, return_last=False)
+    last = network.steady_state(0.08, 0.02, 2, grad=True, return_last=True)
+    assert len(history) == 4
+    torch.testing.assert_close(last.nodes.activity, history[-1].nodes.activity)
+    for state in (last, history[-1]):
+        assert state.nodes.activity.requires_grad
+    grad = torch.autograd.grad(last.nodes.activity.sum(), network.nodes_bias)
+    reference = torch.autograd.grad(history[-1].nodes.activity.sum(), network.nodes_bias)
+    torch.testing.assert_close(grad, reference)
+
+
+def test_fade_in_return_last(small_network):
+    network = small_network
+    frames = torch.rand(2, 1, network.stimulus.n_input_elements)
+    initial = network.steady_state(0.04, 0.02, 2)
+    last = network.fade_in_state(0.08, 0.02, frames, state=initial, grad=True)
+    history = network(network.stimulus(), 0.02, state=initial, as_states=True)
+    torch.testing.assert_close(last.nodes.activity, history[-1].nodes.activity)
+    assert last.nodes.activity.requires_grad
+
+
+def test_state_helpers_with_original_forward_signature(small_network):
+    class CustomNetwork(Network):
+        def forward(self, x, dt, state=None, as_states=False):
+            self.history = super().forward(x, dt, state=state, as_states=as_states)
+            return self.history
+
+    network = CustomNetwork(**small_network.config)
+    last = network.steady_state(0.08, 0.02, 2)
+    assert last is network.history[-1]
+
+    history = network.steady_state(0.08, 0.02, 2, return_last=False)
+    assert history is network.history
+    assert len(history) == 4
+
+    frames = torch.rand(2, 1, network.stimulus.n_input_elements)
+    faded = network.fade_in_state(0.08, 0.02, frames, state=last)
+    assert faded is network.history[-1]
+
+
 def test_simulate(network):
     x = torch.ones(2, 20, 1, 721).random_(2)
     activity = network.simulate(x, 1 / 50)
