@@ -20,8 +20,6 @@ import numpy.typing as npt
 from matplotlib.axes import Axes
 from matplotlib.colors import Colormap, LogNorm, Normalize
 from matplotlib.figure import Figure
-from sklearn.mixture import GaussianMixture
-from sklearn.preprocessing import MinMaxScaler
 
 import flyvis
 from flyvis.utils.activity_utils import CentralActivity
@@ -36,9 +34,24 @@ INVALID_INT = -99999
 
 logging = logging.getLogger(__name__)
 if TYPE_CHECKING:
+    from sklearn.mixture import GaussianMixture as GaussianMixture
+    from sklearn.preprocessing import MinMaxScaler as MinMaxScaler
     from umap import UMAP
 else:
     UMAP = TypeVar("UMAP")
+
+
+def __getattr__(name):
+    """Resolve direct imports and qualified type hints on demand."""
+    if name == "GaussianMixture":
+        from sklearn.mixture import GaussianMixture
+
+        return GaussianMixture
+    if name == "MinMaxScaler":
+        from sklearn.preprocessing import MinMaxScaler
+
+        return MinMaxScaler
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass
@@ -126,7 +139,9 @@ class Embedding:
         )
 
 
-def scale_tensor(tensor: npt.NDArray) -> tuple[npt.NDArray, MinMaxScaler]:
+def scale_tensor(
+    tensor: npt.NDArray,
+) -> tuple[npt.NDArray, "flyvis.analysis.clustering.MinMaxScaler"]:
     """
     Scale tensor to range (0, 1).
 
@@ -136,6 +151,8 @@ def scale_tensor(tensor: npt.NDArray) -> tuple[npt.NDArray, MinMaxScaler]:
     Returns:
         A tuple containing the scaled tensor and the MinMaxScaler object.
     """
+    from sklearn.preprocessing import MinMaxScaler
+
     s = MinMaxScaler(feature_range=(0, 1), copy=True, clip=False)
     return s.fit_transform(tensor), s
 
@@ -322,7 +339,9 @@ def gaussian_mixture(
     random_state: int = 0,
     criterion: str = "bic",
     **kwargs,
-) -> Tuple[np.ndarray, GaussianMixture, np.ndarray, np.ndarray]:
+) -> Tuple[
+    np.ndarray, "flyvis.analysis.clustering.GaussianMixture", np.ndarray, np.ndarray
+]:
     """Fit Gaussian Mixtures to the data.
 
     Args:
@@ -347,6 +366,8 @@ def gaussian_mixture(
     Raises:
         ValueError: If an unknown criterion is provided.
     """
+    from sklearn.mixture import GaussianMixture
+
     if range_n_clusters is None:
         range_n_clusters = np.array([1, 2, 3, 4, 5])
 
@@ -520,7 +541,7 @@ def plot_embedding(
     colors: Optional[np.ndarray] = None,
     task_error: Optional[np.ndarray] = None,
     labels: Optional[np.ndarray] = None,
-    gm: Optional[GaussianMixture] = None,
+    gm: Optional["flyvis.analysis.clustering.GaussianMixture"] = None,
     mask: Optional[np.ndarray] = None,
     fit_gaussians: bool = True,
     annotate: bool = True,
