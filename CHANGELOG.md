@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+- Added Windows installation instructions: a standard `venv` works (no conda), supported Python
+  versions, setting `FLYVIS_ROOT_DIR` in Command Prompt and PowerShell, installing a CUDA build of
+  PyTorch, and a workaround for the `PermissionError: [WinError 32]` raised by `datamate` 1.0.0 when
+  the connectome is cached for the first time (install `datamate` from its main branch, which has the
+  fix but is unreleased, or patch two lines).
+
+### Infrastructure
+- Added a Windows (Python 3.12) test job. It is allowed to fail until a `datamate` release fixes the
+  file-locking issue above.
+
 ## [v1.2.0] - 2026-08-06
 
 ### Features
