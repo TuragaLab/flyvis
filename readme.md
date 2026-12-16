@@ -24,6 +24,11 @@ Flyvis is our official implementation of
 
 For detailed documentation, installation instructions, tutorials, and API reference, visit our [documentation website](https://turagalab.github.io/flyvis/).
 
+Windows users: `flyvis` works in a standard Python 3.9-3.12 virtual environment (no conda needed), but
+needs the development version of `datamate` (or a small patch) to avoid a file-locking error in
+`datamate` 1.0.0. See
+[Windows](https://turagalab.github.io/flyvis/install/#windows) in the install guide.
+
 ## Tutorials
 
 Explore our tutorials to get started with flyvis. You can read the prerun tutorials in the docs or try them yourself for a quick start in Google Colab:
